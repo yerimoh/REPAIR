@@ -4,6 +4,12 @@
   <img src="https://img.shields.io/badge/Python-3.9%2B-blue" alt="Python">
   <img src="https://img.shields.io/badge/PyTorch-2.0%2B-orange" alt="PyTorch">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
+  <a href="https://arxiv.org/abs/2609.18262"><img src="https://img.shields.io/badge/arXiv-2609.18262-b31b1b.svg" alt="arXiv"></a>
+  <a href="https://huggingface.co/yerim0210/REPAIR_Scientific_Retrievers"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-yellow" alt="Hugging Face Models"></a>
+</p>
+
+<p align="center">
+  <b>EMNLP 2026</b> &nbsp;|&nbsp; <a href="https://arxiv.org/abs/2609.18262">Paper</a> &nbsp;|&nbsp; <a href="#-pretrained-models">Models</a>
 </p>
 
 
@@ -34,6 +40,57 @@ you're performing at the level of a state-of-the-art scientific retriever 😅
 
 ---
 
+
+## 🤗 Pretrained Models
+
+REPAIR retrievers are released as **LoRA adapters** on Qwen2.5 (r=16, α=32). Load them with `peft`; the base model is downloaded automatically.
+
+| Model | Base | # Pairs | NFCorpus | SciFact | SciDocs | TREC-COVID | BIOSSES | Avg. |
+|-------|------|---------|----------|---------|---------|------------|---------|------|
+| [REPAIR-500M](https://huggingface.co/yerim0210/REPAIR_Scientific_Retrievers_0.5B) | Qwen2.5-0.5B | 4M | 0.376 | 0.680 | 0.196 | 0.812 | 0.853 | 0.583 |
+| [REPAIR-1.5B](https://huggingface.co/yerim0210/REPAIR_Scientific_Retrievers_1.5B) | Qwen2.5-1.5B | 4M | 0.376 | 0.757 | 0.201 | 0.853 | 0.849 | 0.607 |
+| [REPAIR-7B](https://huggingface.co/yerim0210/REPAIR_Scientific_Retrievers_7B) | Qwen2.5-7B | 4M | 0.413 | 0.789 | 0.227 | 0.842 | 0.846 | 0.623 |
+
+nDCG@10 for retrieval benchmarks, Spearman's ρ for BIOSSES. Full comparison against 19 baselines is in the paper.
+
+```python
+import torch, torch.nn.functional as F
+from transformers import AutoModel, AutoTokenizer
+from peft import PeftModel
+
+ADAPTER = "yerim0210/REPAIR_Scientific_Retrievers_1.5B"
+BASE    = "Qwen/Qwen2.5-1.5B"
+
+tok   = AutoTokenizer.from_pretrained(ADAPTER)
+model = PeftModel.from_pretrained(AutoModel.from_pretrained(BASE, dtype=torch.bfloat16), ADAPTER).eval().cuda()
+if tok.pad_token is None:
+    tok.pad_token, tok.padding_side = tok.eos_token, "left"
+
+def last_token_pool(h, mask):
+    if mask[:, -1].sum() == mask.shape[0]:
+        return h[:, -1]
+    return h[torch.arange(h.shape[0], device=h.device), mask.sum(1) - 1]
+
+@torch.no_grad()
+def encode(texts, max_length=512):
+    b = tok(texts, max_length=max_length - 1, truncation=True, padding=False,
+            return_attention_mask=False, return_token_type_ids=False)
+    b["input_ids"] = [ids + [tok.eos_token_id] for ids in b["input_ids"]]   # EOS pooling token
+    b = tok.pad(b, padding=True, return_attention_mask=True, return_tensors="pt").to("cuda")
+    return F.normalize(last_token_pool(model(**b, use_cache=False).last_hidden_state, b["attention_mask"]), dim=-1)
+
+task = "Given a query, retrieve passages that are relevant to the query."
+q = encode([f"{task}\nQuery: Which protein does venetoclax inhibit?"])
+d = encode([f"Represent this passage.\nPassage: {p}" for p in [
+    "Venetoclax is a selective BCL-2 inhibitor approved for chronic lymphocytic leukemia.",
+    "BCL1 (cyclin D1) rearrangement t(11;14) is the hallmark of mantle cell lymphoma.",
+]])
+print(q @ d.T)   # BCL-2 passage scores higher
+```
+
+Query / passage formats follow `eval/`: queries are prefixed with a one-line task instruction and `Query:`, passages with `Represent this passage.\nPassage:`. Each model card lists the per-benchmark instructions.
+
+---
 
 ## Installation
 
@@ -324,6 +381,9 @@ If you find REPAIR useful in your research, please cite:
       author={Yerim Oh and Gunhee Kim},
       year={2026},
       booktitle={Proceedings of the 2026 Conference on Empirical Methods in Natural Language Processing},
+      eprint={2609.18262},
+      archivePrefix={arXiv},
+      url={https://arxiv.org/abs/2609.18262},
 }
 ```
 
